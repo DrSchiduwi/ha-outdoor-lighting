@@ -1,0 +1,264 @@
+blueprint:
+  name: Außenbeleuchtung mit Sonderterminen
+  description: >-
+    Schaltet die Außenbeleuchtung nach fester Uhrzeit oder nach Sonnenstand.
+    An Sonderterminen wie Silvester gilt eine eigene Ausschaltzeit.
+  domain: automation
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    lampen:
+      name: Lampen
+      description: Lichter oder Steckdosen, die geschaltet werden sollen.
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain:
+                - light
+                - switch
+    einschalten:
+      name: Einschalten
+      icon: mdi:weather-sunset-down
+      input:
+        start_modus:
+          name: Einschalten nach
+          default: sonne
+          selector:
+            select:
+              options:
+                - label: Sonnenuntergang
+                  value: sonne
+                - label: Fester Uhrzeit
+                  value: zeit
+        start_versatz:
+          name: Versatz zum Sonnenuntergang
+          description: Minus = früher, Plus = später. Gilt nur bei Sonnenuntergang.
+          default: 0
+          selector:
+            number:
+              min: -120
+              max: 120
+              step: 5
+              unit_of_measurement: Minuten
+        start_zeit:
+          name: Feste Einschaltzeit
+          description: Gilt nur bei fester Uhrzeit.
+          default: "17:00:00"
+          selector:
+            time:
+    ausschalten:
+      name: Ausschalten
+      icon: mdi:weather-sunset-up
+      input:
+        ende_modus:
+          name: Ausschalten nach
+          default: zeit
+          selector:
+            select:
+              options:
+                - label: Fester Uhrzeit
+                  value: zeit
+                - label: Sonnenaufgang
+                  value: sonne
+        ende_zeit:
+          name: Feste Ausschaltzeit
+          description: Gilt nur bei fester Uhrzeit. 00:00 bedeutet Mitternacht.
+          default: "00:00:00"
+          selector:
+            time:
+        ende_versatz:
+          name: Versatz zum Sonnenaufgang
+          description: Minus = früher, Plus = später. Gilt nur bei Sonnenaufgang.
+          default: 0
+          selector:
+            number:
+              min: -120
+              max: 120
+              step: 5
+              unit_of_measurement: Minuten
+    pause:
+      name: Pause in der Nacht
+      description: >-
+        Schaltet das Licht zum Stromsparen nachts aus und später wieder ein.
+        Dafür muss "Ausschalten" nach der Pause liegen, zum Beispiel bei
+        Sonnenaufgang oder um 07:00 Uhr.
+      icon: mdi:power-sleep
+      input:
+        pause_aktiv:
+          name: Pause verwenden
+          default: false
+          selector:
+            boolean:
+        pause_von:
+          name: Pause von
+          default: "00:00:00"
+          selector:
+            time:
+        pause_bis:
+          name: Pause bis
+          default: "04:00:00"
+          selector:
+            time:
+    sondertermine_bereich:
+      name: Sondertermine
+      icon: mdi:firework
+      input:
+        sondertermine:
+          name: Sondertermine
+          description: >-
+            Pro Eintrag Datum und Ausschaltzeit im Format "TT.MM. HH:MM".
+            Es zählt das Datum des Abends: "31.12. 03:00" lässt das Licht in der
+            Silvesternacht bis 3 Uhr am Neujahrsmorgen an. Gilt jedes Jahr.
+            Mit Pause beginnt die Pause in dieser Nacht erst zu dieser Zeit.
+            Liegt sie nach dem Ende der Pause, entfällt die Pause.
+          default:
+            - "31.12. 03:00"
+          selector:
+            text:
+              multiple: true
+
+mode: queued
+max: 5
+
+trigger_variables:
+  start_modus: !input start_modus
+  start_versatz: !input start_versatz
+  start_zeit: !input start_zeit
+  ende_modus: !input ende_modus
+  ende_versatz: !input ende_versatz
+  ende_zeit: !input ende_zeit
+  sondertermine: !input sondertermine
+  pause_aktiv: !input pause_aktiv
+  pause_von: !input pause_von
+  pause_bis: !input pause_bis
+
+# Die Vorlage rechnet in Minuten seit Mitternacht und prüft das Zeitfenster
+# von heute Abend und das von gestern Abend. Sie steht dreimal gleich in der
+# Datei: Änderungen immer an allen drei Stellen machen.
+# Sobald die Sonne auf- oder untergegangen ist, nennt Home Assistant schon die
+# Zeit von morgen (bis zu ~3 Minuten später). Die 5 Minuten Abzug verhindern,
+# dass das Licht in diesem Moment flackert.
+triggers:
+  - trigger: template
+    id: einschalten
+    value_template: >-
+      {% set s = as_timestamp(state_attr('sun.sun', 'next_setting'), 0) | timestamp_custom('%H:%M') if start_modus == 'sonne' else start_zeit %}
+      {% set e = as_timestamp(state_attr('sun.sun', 'next_rising'), 0) | timestamp_custom('%H:%M') if ende_modus == 'sonne' else ende_zeit %}
+      {% set start = s[0:2] | int * 60 + s[3:5] | int + (start_versatz | int - (5 if start_versatz | int <= 0 and as_timestamp(state_attr('sun.sun', 'next_setting'), 0) | timestamp_custom('%d') | int != now().day else 0) if start_modus == 'sonne' else 0) %}
+      {% set ende = e[0:2] | int * 60 + e[3:5] | int + (ende_versatz | int - (5 if ende_versatz | int <= 0 and as_timestamp(state_attr('sun.sun', 'next_rising'), 0) | timestamp_custom('%d') | int != now().day else 0) if ende_modus == 'sonne' else 0) %}
+      {% set jetzt = now().hour * 60 + now().minute %}
+      {% set ns = namespace(an=false, sonder=-1) %}
+      {% for tage in [0, 1] %}
+        {% set abend = now() - timedelta(days=tage) %}
+        {% set ns.sonder = -1 %}
+        {% for eintrag in sondertermine %}
+          {% for m in eintrag | regex_findall('([0-9]{1,2})[.]([0-9]{1,2})[.]? *([0-9]{1,2}):([0-9]{2})') %}
+            {% if m[0] | int == abend.day and m[1] | int == abend.month %}
+              {% set ns.sonder = m[2] | int * 60 + m[3] | int %}
+            {% endif %}
+          {% endfor %}
+        {% endfor %}
+        {% set plus = 1440 if start >= 720 else 0 %}
+        {% set bis = ende + (plus if ende < 720 else 0) %}
+        {% set sonder = ns.sonder + (plus if ns.sonder < 720 else 0) if ns.sonder >= 0 else -1 %}
+        {% set pv = pause_von[0:2] | int * 60 + pause_von[3:5] | int %}
+        {% set pb = pause_bis[0:2] | int * 60 + pause_bis[3:5] | int %}
+        {% set pv = pv + (plus if pv < 720 else 0) %}
+        {% set pb = pb + (plus if pb < 720 else 0) %}
+        {% set pause = pause_aktiv and pv < bis %}
+        {% set pv = sonder if sonder >= 0 else pv %}
+        {% set bis = ([bis, sonder] | max if pause else sonder) if sonder >= 0 else bis %}
+        {% set t = jetzt + 1440 * tage %}
+        {% if start <= t and t < bis and not (pause and pv <= t and t < pb) %}
+          {% set ns.an = true %}
+        {% endif %}
+      {% endfor %}
+      {{ ns.an }}
+  - trigger: template
+    id: ausschalten
+    value_template: >-
+      {% set s = as_timestamp(state_attr('sun.sun', 'next_setting'), 0) | timestamp_custom('%H:%M') if start_modus == 'sonne' else start_zeit %}
+      {% set e = as_timestamp(state_attr('sun.sun', 'next_rising'), 0) | timestamp_custom('%H:%M') if ende_modus == 'sonne' else ende_zeit %}
+      {% set start = s[0:2] | int * 60 + s[3:5] | int + (start_versatz | int - (5 if start_versatz | int <= 0 and as_timestamp(state_attr('sun.sun', 'next_setting'), 0) | timestamp_custom('%d') | int != now().day else 0) if start_modus == 'sonne' else 0) %}
+      {% set ende = e[0:2] | int * 60 + e[3:5] | int + (ende_versatz | int - (5 if ende_versatz | int <= 0 and as_timestamp(state_attr('sun.sun', 'next_rising'), 0) | timestamp_custom('%d') | int != now().day else 0) if ende_modus == 'sonne' else 0) %}
+      {% set jetzt = now().hour * 60 + now().minute %}
+      {% set ns = namespace(an=false, sonder=-1) %}
+      {% for tage in [0, 1] %}
+        {% set abend = now() - timedelta(days=tage) %}
+        {% set ns.sonder = -1 %}
+        {% for eintrag in sondertermine %}
+          {% for m in eintrag | regex_findall('([0-9]{1,2})[.]([0-9]{1,2})[.]? *([0-9]{1,2}):([0-9]{2})') %}
+            {% if m[0] | int == abend.day and m[1] | int == abend.month %}
+              {% set ns.sonder = m[2] | int * 60 + m[3] | int %}
+            {% endif %}
+          {% endfor %}
+        {% endfor %}
+        {% set plus = 1440 if start >= 720 else 0 %}
+        {% set bis = ende + (plus if ende < 720 else 0) %}
+        {% set sonder = ns.sonder + (plus if ns.sonder < 720 else 0) if ns.sonder >= 0 else -1 %}
+        {% set pv = pause_von[0:2] | int * 60 + pause_von[3:5] | int %}
+        {% set pb = pause_bis[0:2] | int * 60 + pause_bis[3:5] | int %}
+        {% set pv = pv + (plus if pv < 720 else 0) %}
+        {% set pb = pb + (plus if pb < 720 else 0) %}
+        {% set pause = pause_aktiv and pv < bis %}
+        {% set pv = sonder if sonder >= 0 else pv %}
+        {% set bis = ([bis, sonder] | max if pause else sonder) if sonder >= 0 else bis %}
+        {% set t = jetzt + 1440 * tage %}
+        {% if start <= t and t < bis and not (pause and pv <= t and t < pb) %}
+          {% set ns.an = true %}
+        {% endif %}
+      {% endfor %}
+      {{ not ns.an }}
+  # Nach Neustart oder Speichern sofort den richtigen Zustand herstellen
+  - trigger: homeassistant
+    event: start
+  - trigger: event
+    event_type: automation_reloaded
+
+actions:
+  - variables:
+      licht_an: >-
+        {% set s = as_timestamp(state_attr('sun.sun', 'next_setting'), 0) | timestamp_custom('%H:%M') if start_modus == 'sonne' else start_zeit %}
+        {% set e = as_timestamp(state_attr('sun.sun', 'next_rising'), 0) | timestamp_custom('%H:%M') if ende_modus == 'sonne' else ende_zeit %}
+        {% set start = s[0:2] | int * 60 + s[3:5] | int + (start_versatz | int - (5 if start_versatz | int <= 0 and as_timestamp(state_attr('sun.sun', 'next_setting'), 0) | timestamp_custom('%d') | int != now().day else 0) if start_modus == 'sonne' else 0) %}
+        {% set ende = e[0:2] | int * 60 + e[3:5] | int + (ende_versatz | int - (5 if ende_versatz | int <= 0 and as_timestamp(state_attr('sun.sun', 'next_rising'), 0) | timestamp_custom('%d') | int != now().day else 0) if ende_modus == 'sonne' else 0) %}
+        {% set jetzt = now().hour * 60 + now().minute %}
+        {% set ns = namespace(an=false, sonder=-1) %}
+        {% for tage in [0, 1] %}
+          {% set abend = now() - timedelta(days=tage) %}
+          {% set ns.sonder = -1 %}
+          {% for eintrag in sondertermine %}
+            {% for m in eintrag | regex_findall('([0-9]{1,2})[.]([0-9]{1,2})[.]? *([0-9]{1,2}):([0-9]{2})') %}
+              {% if m[0] | int == abend.day and m[1] | int == abend.month %}
+                {% set ns.sonder = m[2] | int * 60 + m[3] | int %}
+              {% endif %}
+            {% endfor %}
+          {% endfor %}
+          {% set plus = 1440 if start >= 720 else 0 %}
+          {% set bis = ende + (plus if ende < 720 else 0) %}
+          {% set sonder = ns.sonder + (plus if ns.sonder < 720 else 0) if ns.sonder >= 0 else -1 %}
+          {% set pv = pause_von[0:2] | int * 60 + pause_von[3:5] | int %}
+          {% set pb = pause_bis[0:2] | int * 60 + pause_bis[3:5] | int %}
+          {% set pv = pv + (plus if pv < 720 else 0) %}
+          {% set pb = pb + (plus if pb < 720 else 0) %}
+          {% set pause = pause_aktiv and pv < bis %}
+          {% set pv = sonder if sonder >= 0 else pv %}
+          {% set bis = ([bis, sonder] | max if pause else sonder) if sonder >= 0 else bis %}
+          {% set t = jetzt + 1440 * tage %}
+          {% if start <= t and t < bis and not (pause and pv <= t and t < pb) %}
+            {% set ns.an = true %}
+          {% endif %}
+        {% endfor %}
+        {{ ns.an }}
+  - if:
+      - condition: template
+        value_template: "{{ licht_an }}"
+    then:
+      - action: homeassistant.turn_on
+        target:
+          entity_id: !input lampen
+    else:
+      - action: homeassistant.turn_off
+        target:
+          entity_id: !input lampen
