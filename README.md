@@ -6,7 +6,7 @@ A Home Assistant blueprint that switches outdoor lights at fixed times or by sun
 
 ## Install
 
-[![Import the blueprint into Home Assistant](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=[https%3A%2F%2Fgithub.com%2FDrSchiduwi%2Fha-outdoor-lighting%2Fblob%2Fmain%2Foutdoor_lighting_enrSchiduwi%2Fha-outdoor-lighting%2Fblob%2Fmain%2Foutdoor_lighting_en.yaml](https://github.com/DrSchiduwi/ha-outdoor-lighting/blob/main/outdoor_lighting_en.yaml))
+[![Import the blueprint into Home Assistant](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FDrSchiduwi%2Fha-outdoor-lighting%2Fblob%2Fmain%2Foutdoor_lighting_en.yaml)
 
 Click the button, confirm the import, then create an automation from the blueprint and pick your lights. It needs Home Assistant 2024.10 or later.
 
